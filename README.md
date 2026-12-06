@@ -1,24 +1,120 @@
 # FluentPath
 
-Área do aluno de uma escola de idiomas, feita em Flutter para a Avaliação I de Programação Móvel (IFBA).
+Área do aluno de uma escola de idiomas, feita em Flutter para a disciplina de Programação Móvel do IFBA.
 
-O app abre numa tela inicial da escola, com os planos e três caminhos: ver as dicas grátis, pedir contato para virar aluno ou entrar como aluno. Depois disso, ele tem duas áreas:
+- **Avaliação I:** o app Flutter, com os dados em arquivos JSON.
+- **Avaliação II (esta versão):** os JSON foram substituídos **totalmente** por web services em Python (Flask). Cada serviço roda no seu próprio container Docker, e o banco MySQL roda em outro container.
 
-- **Pública:** qualquer pessoa vê os planos, lê as dicas de inglês e envia um pedido de contato, sem login.
-- **Do aluno:** depois do login, o aluno vê as aulas, agenda novas, confirma presença e cancela.
+O tema continua o mesmo: uma escola de inglês com planos, dicas grátis, pedido de contato e uma área do aluno para agendar e confirmar aulas.
+
+## Estrutura
+
+```text
+fluentpath/
+  app/                      app Flutter (front-end)
+  servicos/                 back-end
+    .env                    servidor, nome, usuário e senhas do banco
+    docker-compose.yml      sobe os 6 containers (e o seed, sob demanda)
+    dockerfiles/python/     imagem base dos serviços (Python + Flask + driver MySQL)
+    fluentpath.sql          tabelas e carga inicial do banco (usado também pelo seed)
+    dicas/dicas.py          serviço de dicas (com paginação)
+    planos/planos.py        serviço de planos
+    aulas/aulas.py          serviço de aulas do aluno
+    contatos/contatos.py    serviço de pedidos de contato
+    usuarios/usuarios.py    serviço de login
+```
+
+## Arquitetura do back-end
+
+Cada serviço tem um container próprio, e todos usam o mesmo banco MySQL, que roda em outro container:
+
+| Container | Porta no PC | O que faz |
+| --- | --- | --- |
+| `dicas` | 6001 | Lista as dicas em páginas (lazy-loading) |
+| `planos` | 6002 | Lista os planos da escola |
+| `aulas` | 6003 | Lista, agenda, confirma e cancela as aulas do aluno |
+| `contatos` | 6004 | Grava os pedidos de contato do "Quero ser aluno" |
+| `usuarios` | 6005 | Faz o login do aluno |
+| `banco` | 6006 | MySQL 8.4 com o banco `fluentpath` |
+
+
+### Endpoints
+
+| Serviço | Método e rota | Corpo | Resposta |
+| --- | --- | --- | --- |
+| dicas | `GET /<ultima_dica>/<tamanho_pagina>` | | dicas com `id > ultima_dica`, no máximo `tamanho_pagina` |
+| planos | `GET /` | | lista de planos |
+| aulas | `GET /<usuario>` | | aulas do aluno, por data, sem as canceladas |
+| aulas | `POST /<usuario>` | `{"titulo", "data"}` | aula criada (201) |
+| aulas | `PUT /<usuario>/<id>/confirmar` | | confirma a presença |
+| aulas | `PUT /<usuario>/<id>/cancelar` | | cancela a aula (só muda o status) |
+| contatos | `POST /` | `{"nome", "email", "telefone", "plano", "mensagem"}` | 201 |
+| usuarios | `POST /login` | `{"login", "senha"}` | `{"login", "nome", "plano"}` com 200, ou 401 |
+
+Todo serviço também responde `GET /info`, com a descrição e a versão.
+
+Os dados de conexão (servidor, banco, usuário e senha) ficam em `servicos/.env`, não no código. O `docker-compose.yml` lê esse arquivo e repassa aos serviços só o necessário para conectar, e eles leem os valores com `os.environ`. Os serviços entram com um usuário próprio (`fluentpath`), que só tem acesso ao banco `fluentpath`. A senha do `root` fica só no container do MySQL.
+
+O `.env` está no repositório de propósito, porque sem ele o `docker compose up` não sobe. As senhas são só de desenvolvimento local. Se mudar o usuário ou as senhas, recrie o banco com `docker compose down -v && docker compose up -d`.
+
+As consultas SQL usam parâmetros (`%s`), sem montar texto com os dados recebidos, para evitar SQL injection. A senha do aluno fica no banco como hash SHA-256. Cancelar uma aula não apaga nada: o status dela vira `cancelada` e ela some da lista do aluno, mas continua no banco.
+
+### Lazy-loading
+
+A tela de dicas não pede tudo de uma vez:
+
+1. Ela pede 4 dicas: `GET /0/4`.
+2. Quando o fim da lista aparece na tela, ela pede as 4 seguintes a partir do id da última dica que já tem: `GET /4/4`, depois `GET /8/4`, e assim por diante.
+3. Enquanto uma página carrega, aparece um indicador de progresso no fim da lista.
+4. Quando chega uma página com menos de 4 dicas, a lista acabou.
+
+Puxar a lista para baixo recarrega tudo do começo. O banco começa com 20 dicas.
 
 ## Como rodar
 
 ### Pré-requisitos
 
-- Flutter 3.x instalado (`flutter doctor` sem erros)
-- Um emulador Android, um celular conectado ou o Chrome
+- Docker Desktop
+- Flutter 3.x
+- Um emulador Android
 
-### Passos
+### 1. Subir o back-end
 
 ```bash
+cd servicos
+docker compose up -d --build
+docker compose ps        # os 6 containers devem aparecer como "Up"
+```
+
+Na primeira vez, o MySQL leva uns 20 segundos para criar o banco a partir do `fluentpath.sql`. Para testar se já está pronto, abra <http://localhost:6002/> no navegador: ele deve mostrar os planos.
+
+Para voltar o banco à carga inicial (seed), com os containers no ar:
+
+```bash
+docker compose run --rm seed
+```
+
+O `seed` apaga as tabelas e roda de novo o `fluentpath.sql`. Ele não sobe junto com o `docker compose up`: só roda quando é chamado. Os serviços continuam no ar.
+
+Para apagar tudo, inclusive o volume do MySQL:
+
+```bash
+docker compose down -v
+docker compose up -d
+```
+
+### 2. Rodar o app
+
+```bash
+cd app
 flutter pub get
 flutter run
+```
+
+O app acessa os serviços em `http://10.0.2.2`, que é o endereço do PC visto de dentro do emulador Android. Para rodar num celular de verdade, passe o IP do PC na rede:
+
+```bash
+flutter run --dart-define=URL_SERVICOS=http://192.168.0.10
 ```
 
 ### Login de demonstração
@@ -30,69 +126,21 @@ flutter run
 ### Testes
 
 ```bash
+cd app
 flutter test
 ```
 
-## O que foi feito
+Os testes usam um back-end falso em memória (`test/backend_falso.dart`), então rodam sem Docker.
 
-| # | Funcionalidade | Onde |
-| --- | --- | --- |
-| 1 | Tema com as cores do app e navegação por rotas nomeadas | `lib/main.dart`, `lib/rotas.dart` |
-| 2 | Modelos `Dica`, `Aula` e `Usuario` com `fromJson` (e `toJson` em `Aula`) | `lib/models/` |
-| 3 | Dados estáticos em JSON | `assets/data/dicas.json`, `assets/data/aulas.json` |
-| 4 | Serviço único de dados e sessão: lê os JSON, guarda o usuário logado e as aulas | `lib/data/servico_dados.dart` |
-| 5 | Listagem pública de dicas, sem login | `lib/screens/tela_dicas.dart` |
-| 6 | Detalhe da dica com conteúdo formatado (negrito, sublinhado, seções e listas) | `lib/screens/tela_detalhe_dica.dart`, `lib/widgets/conteudo_formatado.dart` |
-| 7 | Login mockado (`aluno` / `1234`), com aviso para credencial errada | `lib/screens/tela_login.dart` |
-| 8 | Página de boas-vindas após o login (vira a tela principal do aluno), com atalhos para Dicas, Minhas aulas e Planos | `lib/screens/tela_boas_vindas.dart`, `lib/screens/tela_planos.dart` |
-| 9 | Minhas aulas: lista, confirmar presença e cancelar aula | `lib/screens/tela_minhas_aulas.dart` |
-| 10 | Agendar aula: tema, dia e horário (calendário em português) | `lib/screens/tela_agendar_aula.dart` |
-| 11 | Persistência das aulas com `shared_preferences`: continuam salvas após sair e ao fechar o app | `lib/data/servico_dados.dart` |
-| 12 | Logoff e proteção das telas do aluno: sem login, elas mostram um bloqueio | `lib/widgets/botao_sair.dart`, `lib/widgets/acesso_protegido.dart` |
-| 13 | Tela inicial da escola com diferenciais e planos vindos de `planos.json` | `lib/screens/tela_inicial.dart`, `lib/widgets/card_plano.dart` |
-| 14 | "Quero ser aluno": formulário de contato com validação e tela de confirmação (envio simulado) | `lib/screens/tela_contato.dart`, `lib/screens/tela_contato_enviado.dart` |
-| 15 | Testes de modelos, serviço, formatação e fluxos de tela | `test/` |
+## O que mudou da Avaliação I para a II
 
-## Arquitetura
-
-```text
-lib/
-  main.dart        raiz do app, tema e idioma
-  rotas.dart       nomes das rotas e quais telas são protegidas
-  models/          Dica, Aula, Plano, Contato, Usuario
-  data/            ServicoDados: JSON, sessão e persistência
-  screens/         telas
-  widgets/         componentes reutilizáveis (cards, botão sair, acesso protegido)
-assets/
-  data/            dicas.json, aulas.json e planos.json
-```
-
-As telas não leem JSON direto: elas pedem os dados ao `ServicoDados`, que é compartilhado com o pacote `provider`. Quando a sessão ou as aulas mudam, o serviço avisa as telas, e elas se atualizam sozinhas.
-
-O `aulas.json` é o ponto de partida. Na primeira alteração (agendar, confirmar ou cancelar), a lista passa a ser salva no aparelho com `shared_preferences`, porque os arquivos de `assets/` são só leitura.
-
-### Formatação das dicas
-
-O campo `conteudo` do `dicas.json` aceita uma marcação simples:
-
-| Marcação | Resultado |
+| Antes (Avaliação I) | Agora (Avaliação II) |
 | --- | --- |
-| `**texto**` | negrito |
-| `__texto__` | sublinhado |
-| `# Título` no início da linha | título de seção |
-| `- item` no início da linha | item de lista |
+| `assets/data/dicas.json` | Serviço `dicas` com paginação. Os arquivos JSON foram removidos do app. |
+| `assets/data/planos.json` | Serviço `planos` |
+| `assets/data/aulas.json` + `shared_preferences` | Serviço `aulas`. As aulas ficam no MySQL, por aluno. |
+| Login fixo no código | Serviço `usuarios`, que confere o usuário e a senha no banco |
+| Contato guardado só na memória | Serviço `contatos`, que grava no banco |
+| Lista de dicas carregada inteira | Lazy-loading com páginas de 4 |
 
-## Fluxo para demonstração
-
-1. Abrir o app: aparece a tela inicial com os diferenciais e os planos.
-2. Tocar num plano: abre o formulário **Quero ser aluno** com o plano marcado. Enviar vazio mostra as validações; preenchido, mostra a confirmação.
-3. Voltar ao início e tocar em **Ver dicas grátis**: a lista de dicas aparece sem login.
-4. Tocar numa dica para ver o conteúdo formatado.
-5. Voltar ao início, tocar em **Já sou aluno? Entrar** e errar a senha: aparece um aviso.
-6. Entrar com `aluno` / `1234`: abre a página de boas-vindas.
-7. Ir em **Minhas aulas**: confirmar a presença numa aula e cancelar outra.
-8. Tocar em **Agendar aula**, escolher tema, dia e horário e agendar.
-9. Tocar em **Sair**: o app volta à tela inicial, deslogado.
-10. Entrar de novo: as mudanças nas aulas continuam lá.
-
-Para recomeçar com as aulas originais do `aulas.json`, desinstale o app do aparelho.
+No app, as telas continuam pedindo os dados ao `ServicoDados` (`app/lib/data/servico_dados.dart`). Agora ele faz as requisições HTTP aos serviços, em vez de ler os JSON. Se um serviço estiver fora do ar, a tela mostra um aviso de erro em vez de travar.

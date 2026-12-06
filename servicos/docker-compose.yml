@@ -1,0 +1,90 @@
+# ponytail: nome fixo do projeto, para nao misturar com outro compose numa pasta "servicos"
+name: fluentpath
+
+# conexao com o banco, lida do .env; vai para os servicos e para o seed
+# (a senha do root fica so no container banco)
+x-banco: &banco
+  BANCO_SERVIDOR: ${BANCO_SERVIDOR}
+  BANCO_NOME: ${BANCO_NOME}
+  BANCO_USUARIO: ${BANCO_USUARIO}
+  BANCO_SENHA: ${BANCO_SENHA}
+
+services:
+  dicas:
+    build: ./dockerfiles/python
+    hostname: dicas
+    restart: always
+    environment: *banco
+    volumes:
+      - ./dicas:/servico
+    command: python3 /servico/dicas.py
+    ports:
+      - "6001:5000"
+  planos:
+    build: ./dockerfiles/python
+    hostname: planos
+    restart: always
+    environment: *banco
+    volumes:
+      - ./planos:/servico
+    command: python3 /servico/planos.py
+    ports:
+      - "6002:5000"
+  aulas:
+    build: ./dockerfiles/python
+    hostname: aulas
+    restart: always
+    environment: *banco
+    volumes:
+      - ./aulas:/servico
+    command: python3 /servico/aulas.py
+    ports:
+      - "6003:5000"
+  contatos:
+    build: ./dockerfiles/python
+    hostname: contatos
+    restart: always
+    environment: *banco
+    volumes:
+      - ./contatos:/servico
+    command: python3 /servico/contatos.py
+    ports:
+      - "6004:5000"
+  usuarios:
+    build: ./dockerfiles/python
+    hostname: usuarios
+    restart: always
+    environment: *banco
+    volumes:
+      - ./usuarios:/servico
+    command: python3 /servico/usuarios.py
+    ports:
+      - "6005:5000"
+  banco:
+    image: mysql:8.4
+    hostname: banco
+    restart: always
+    ports:
+      - "6006:3306"
+    volumes:
+      - dados:/var/lib/mysql
+      - ./fluentpath.sql:/docker-entrypoint-initdb.d/fluentpath.sql
+    environment:
+      - MYSQL_ROOT_PASSWORD=${BANCO_SENHA_ROOT}
+      - MYSQL_DATABASE=${BANCO_NOME}
+      - MYSQL_USER=${BANCO_USUARIO}
+      - MYSQL_PASSWORD=${BANCO_SENHA}
+  # nao sobe com o "up": so roda com "docker compose run --rm seed",
+  # que volta o banco para a carga inicial do fluentpath.sql
+  seed:
+    image: mysql:8.4
+    profiles: ["seed"]
+    depends_on:
+      - banco
+    environment: *banco
+    volumes:
+      - ./fluentpath.sql:/fluentpath.sql
+    command: sh -c 'mysql -h "$$BANCO_SERVIDOR" -u "$$BANCO_USUARIO" -p"$$BANCO_SENHA" "$$BANCO_NOME" < /fluentpath.sql && echo Banco recarregado com os dados iniciais'
+
+volumes:
+  dados:
